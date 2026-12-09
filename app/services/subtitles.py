@@ -12,10 +12,10 @@ from pathlib import Path
 # ---------------------------------------------------------
 
 CAPTION_SIZE_PRESETS = {
-    "small": 62,
-    "medium": 74,
-    "large": 88,
-    "extra_large": 104,
+    "small": 72,
+    "medium": 88,
+    "large": 104,
+    "extra_large": 120,
 }
 
 CAPTION_COLOR_PRESETS = {
@@ -131,56 +131,85 @@ def clean_word(value):
     return re.sub(r"[^\w']+", "", str(value)).upper()
 
 
+
 # ---------------------------------------------------------
 # PROFANITY FILTER
 # ---------------------------------------------------------
 
 PROFANITY_WORDS = {
-    "fuck",
-    "fucking",
-    "fucked",
-    "fucker",
-    "fuckers",
-    "fucks",
-    "motherfucker",
-    "motherfuckers",
-    "shit",
-    "shitty",
-    "bullshit",
-    "bitch",
-    "bitches",
-    "bitchy",
-    "asshole",
-    "assholes",
-    "dick",
-    "dicks",
-    "dickhead",
-    "dickheads",
-    "pussy",
-    "bastard",
-    "bastards",
-    "cunt",
-    "cunts",
-    "whore",
-    "whores",
-    "slut",
-    "sluts",
-    "nigger",
-    "nigga",
+    "fuck", "fucking", "fucked", "fucker", "fuckers", "fucks",
+    "motherfucker", "motherfuckers",
+    "shit", "shitty", "bullshit",
+    "bitch", "bitches", "bitchy",
+    "asshole", "assholes",
+    "dick", "dicks", "dickhead", "dickheads",
+    "pussy", "bastard", "bastards",
+    "cunt", "cunts", "whore", "whores",
+    "slut", "sluts", "nigger", "nigga", "ass",
 }
 
 PROFANITY_PATTERN = re.compile(
-    r"[A-Za-z0-9']+"
+    r"(?<![A-Za-z0-9])[A-Za-z0-9][A-Za-z0-9'@$*!_-]*(?![A-Za-z0-9])"
 )
+
+
+def normalize_profanity_word(word):
+    normalized = str(word).lower().strip()
+
+    # Remove punctuation at the beginning and end.
+    normalized = re.sub(
+        r"^[^a-z0-9]+|[^a-z0-9]+$",
+        "",
+        normalized,
+    )
+
+    # Handle common character substitutions.
+    substitutions = {
+        "@": "a",
+        "$": "s",
+        "0": "o",
+        "1": "i",
+        "3": "e",
+        "4": "a",
+        "5": "s",
+        "7": "t",
+    }
+
+    for source, target in substitutions.items():
+        normalized = normalized.replace(source, target)
+
+    # Handle common censored spellings.
+    normalized = normalized.replace("*", "u")
+
+    # Handle exaggerated letters without destroying normal spelling.
+    # fuuuuck -> fuck
+    # Do NOT turn bullshit into bulshit.
+    normalized = re.sub(
+        r"(.)\1{2,}",
+        r"\1",
+        normalized,
+    )
+
+    normalized = re.sub(
+        r"[^a-z]",
+        "",
+        normalized,
+    )
+
+    return normalized
+
+def is_profanity(word):
+    normalized = normalize_profanity_word(word)
+
+    return normalized in PROFANITY_WORDS
 
 def censor_profanity(text):
     text = str(text)
 
     def replace_match(match):
         word = match.group(0)
-        normalized = word.lower().replace("'", "")
 
-        if normalized in PROFANITY_WORDS:
+        if is_profanity(word):
             return "*" * len(word)
 
         return word
@@ -261,7 +290,7 @@ def resolve_font_size(value):
         return CAPTION_SIZE_PRESETS.get(value, 104)
 
     try:
-        return max(40, min(int(value), 140))
+        return max(40, min(int(value), 180))
     except (TypeError, ValueError):
         return 104
 
@@ -419,11 +448,30 @@ def generate_ass_subtitles(
     outline_preset="white_black",
     shadow_preset="strong",
     glow_intensity=0.8,
+    censor_enabled=True,
 ):
+    print("\n========== CENSOR DEBUG ==========")
+    print("CENSOR ENABLED:", censor_enabled)
+
+    for item in transcription.get("words", []):
+        original = str(item.get("text", ""))
+
+        print(
+            "WORD:", repr(original),
+            "| NORMALIZED:", repr(normalize_profanity_word(original)),
+            "| DETECTED:", is_profanity(original),
+            "| CENSORED:", repr(censor_profanity(original)),
+        )
+
+    print("==================================\n")
     words = [
         {
             **word,
-            "text": censor_profanity(word.get("text", "")),
+            "text": (
+                censor_profanity(word.get("text", ""))
+                if censor_enabled
+                else str(word.get("text", ""))
+            ),
         }
         for word in transcription.get("words", [])
     ]
@@ -685,8 +733,194 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         "bold": bold,
         "position": position,
         "animation": animation,
+        "censor_enabled": censor_enabled,
     }
 
+
+# ---------------------------------------------------------
+# PROFANITY TIMESTAMPS AND BEEP TRACK
+# ---------------------------------------------------------
+
+def get_profanity_intervals(transcription, padding=0.025):
+    """Return merged timestamps for detected profanity."""
+
+    intervals = []
+    padding = max(0.0, float(padding))
+
+    for word in transcription.get("words", []):
+        raw_text = str(word.get("text", "")).strip()
+
+        if not raw_text or not is_profanity(raw_text):
+            continue
+
+        try:
+            start = max(
+                0.0,
+                float(word["start"]) - padding,
+            )
+            end = max(
+                start,
+                float(word["end"]) + padding,
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+
+        if end > start:
+            intervals.append((start, end))
+
+    intervals.sort(key=lambda item: item[0])
+
+    merged = []
+
+    for start, end in intervals:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (
+                merged[-1][0],
+                max(merged[-1][1], end),
+            )
+        else:
+            merged.append((start, end))
+
+    return merged
+
+def generate_censor_beep_track(
+    transcription,
+    output_path,
+    duration,
+    intervals=None,
+    frequency=1000,
+    volume=0.72,
+    sample_rate=48000,
+):
+    """Create a mono WAV containing short beeps only during profanity."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    duration = max(0.1, float(duration))
+    frequency = max(100, min(int(frequency), 4000))
+    volume = max(0.0, min(float(volume), 1.0))
+    total_samples = int(math.ceil(duration * sample_rate))
+    audio = [0.0] * total_samples
+
+    if intervals is None:
+        intervals = get_profanity_intervals(transcription)
+
+    fade_samples = max(1, int(0.008 * sample_rate))
+
+    for start, end in intervals:
+        start = max(0.0, float(start))
+        end = min(duration, float(end))
+        if end <= start:
+            continue
+
+        first = max(0, int(start * sample_rate))
+        last = min(total_samples, int(end * sample_rate))
+        length = max(1, last - first)
+
+        for offset, sample_index in enumerate(range(first, last)):
+            fade_in = min(1.0, offset / fade_samples)
+            fade_out = min(1.0, (length - 1 - offset) / fade_samples)
+            envelope = max(0.0, min(fade_in, fade_out))
+            t = sample_index / sample_rate
+            audio[sample_index] = volume * envelope * math.sin(
+                2.0 * math.pi * frequency * t
+            )
+
+    frames = bytearray()
+    for sample in audio:
+        sample = max(-1.0, min(1.0, sample))
+        frames.extend(struct.pack("<h", int(sample * 32767)))
+
+    with wave.open(str(output_path), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(frames)
+
+    return {
+        "beep_path": str(output_path),
+        "duration": duration,
+        "intervals": intervals,
+        "interval_count": len(intervals),
+        "frequency": frequency,
+        "volume": volume,
+        "sample_rate": sample_rate,
+    }
+
+
+def generate_censor_beep_track(
+    intervals,
+    duration,
+    output_path,
+    sample_rate=48000,
+    frequency=1000,
+):
+    total_samples = int(duration * sample_rate)
+
+    samples = [0.0] * total_samples
+
+    for start, end in intervals:
+        start_sample = max(0, int(start * sample_rate))
+        end_sample = min(
+            total_samples,
+            int(end * sample_rate),
+        )
+
+        length = end_sample - start_sample
+
+        if length <= 0:
+            continue
+
+        fade_samples = min(
+            int(sample_rate * 0.012),
+            length // 2,
+        )
+
+        for index in range(start_sample, end_sample):
+            local_index = index - start_sample
+
+            envelope = 1.0
+
+            if fade_samples:
+                if local_index < fade_samples:
+                    envelope = local_index / fade_samples
+
+                elif index >= end_sample - fade_samples:
+                    envelope = (
+                        end_sample - index
+                    ) / fade_samples
+
+            time_value = local_index / sample_rate
+
+            samples[index] = (
+                0.65
+                * envelope
+                * math.sin(
+                    2 * math.pi * frequency * time_value
+                )
+            )
+
+    output_path = Path(output_path)
+
+    with wave.open(str(output_path), "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(sample_rate)
+
+        frames = bytearray()
+
+        for sample in samples:
+            value = int(
+                max(-1.0, min(1.0, sample)) * 32767
+            )
+
+            frames.extend(
+                struct.pack("<h", value)
+            )
+
+        audio.writeframes(frames)
+
+    return output_path
 
 # ---------------------------------------------------------
 # GENERATE SOUND EFFECT TRACK

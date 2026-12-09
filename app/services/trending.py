@@ -1,7 +1,7 @@
 
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from math import log10
+from math import log1p
 
 from sqlalchemy.orm import Session
 
@@ -16,9 +16,7 @@ EXCLUDED_CATEGORY_KEYWORDS = (
 )
 
 
-def find_previous_snapshot(records, reference_time):
-    """Find a snapshot captured 45–75 minutes before reference_time."""
-
+def find_previous_snapshot(records, reference_time, target_minutes=60, tolerance=20):
     candidates = []
 
     for record in records:
@@ -26,7 +24,11 @@ def find_previous_snapshot(records, reference_time):
             reference_time - record.captured_at
         ).total_seconds() / 60
 
-        if 45 <= elapsed <= 75:
+        if (
+            target_minutes - tolerance
+            <= elapsed
+            <= target_minutes + tolerance
+        ):
             candidates.append((record, elapsed))
 
     if not candidates:
@@ -34,39 +36,96 @@ def find_previous_snapshot(records, reference_time):
 
     return min(
         candidates,
-        key=lambda item: abs(item[1] - 60),
+        key=lambda item: abs(item[1] - target_minutes),
     )
+
+
+def logarithmic_score(value, target, maximum):
+    """
+    Smoothly normalize positive values into a bounded score.
+    """
+    if value <= 0 or target <= 0:
+        return 0
+
+    return min(
+        log1p(value) / log1p(target),
+        1,
+    ) * maximum
 
 
 def calculate_trend_score(
     current_viewers,
     viewer_change,
     growth_percent,
+    hourly_growth,
+    previous_hourly_growth,
     consistent_growth,
 ):
-    """Calculate a ranking score from 0 to 100."""
-
-    # 1. Absolute viewer growth: maximum 40
-    growth_points = min(max(viewer_change, 0) / 5000, 1) * 40
-
-    # 2. Relative viewer growth: maximum 30
-    percentage_points = min(max(growth_percent, 0) / 50, 1) * 30
-
-    # 3. Current audience size: maximum 20
-    audience_ratio = max(current_viewers, 1000) / 1000
-    audience_points = min(log10(audience_ratio) / 2, 1) * 20
-
-    # 4. Consistent growth across two consecutive intervals: maximum 10
-    consistency_points = 10 if consistent_growth else 0
-
-    total = (
-        growth_points
-        + percentage_points
-        + audience_points
-        + consistency_points
+    # 1. Absolute growth velocity: maximum 25
+    velocity_points = logarithmic_score(
+        max(hourly_growth, 0),
+        5000,
+        25,
     )
 
-    return round(min(total, 100), 2)
+    # 2. Relative growth: maximum 20
+    relative_growth_points = logarithmic_score(
+        max(growth_percent, 0),
+        50,
+        20,
+    )
+
+    # 3. Growth acceleration: maximum 15
+    acceleration = (
+        hourly_growth - previous_hourly_growth
+        if previous_hourly_growth is not None
+        else 0
+    )
+
+    acceleration_points = logarithmic_score(
+        max(acceleration, 0),
+        3000,
+        15,
+    )
+
+    # 4. Audience size: maximum 10
+    audience_points = logarithmic_score(
+        max(current_viewers, 0),
+        20000,
+        10,
+    )
+
+    # 5. Consistency: maximum 15
+    consistency_points = (
+        15 if consistent_growth else 0
+    )
+
+    # 6. Momentum: maximum 15
+    momentum_points = 0
+
+    if previous_hourly_growth is not None:
+        if previous_hourly_growth > 0 and hourly_growth > previous_hourly_growth:
+            momentum_points = 15
+        elif hourly_growth > 0 and previous_hourly_growth > 0:
+            momentum_points = 5
+
+    total = (
+        velocity_points
+        + relative_growth_points
+        + acceleration_points
+        + audience_points
+        + consistency_points
+        + momentum_points
+    )
+
+    return round(min(total, 100), 2), {
+        "velocity": round(velocity_points, 2),
+        "relative_growth": round(relative_growth_points, 2),
+        "acceleration": round(acceleration_points, 2),
+        "audience": round(audience_points, 2),
+        "consistency": consistency_points,
+        "momentum": momentum_points,
+    }
 
 
 def get_trending_streamers(
@@ -101,11 +160,17 @@ def get_trending_streamers(
 
         current = records[0]
 
-        # Filter small audiences
+        # Ignore stale snapshots
+        current_age = (
+            now - current.captured_at
+        ).total_seconds() / 60
+
+        if current_age > 30:
+            continue
+
         if current.viewer_count < min_viewers:
             continue
 
-        # Exclude gambling-related categories
         category = (current.category or "").lower()
 
         if any(
@@ -114,10 +179,12 @@ def get_trending_streamers(
         ):
             continue
 
-        # Find the previous snapshot
+        # Find snapshot approximately 1 hour ago
         previous_result = find_previous_snapshot(
             records[1:],
             current.captured_at,
+            target_minutes=60,
+            tolerance=20,
         )
 
         if not previous_result:
@@ -125,46 +192,67 @@ def get_trending_streamers(
 
         previous, interval_minutes = previous_result
 
+        if previous.viewer_count <= 0:
+            continue
+
         viewer_change = (
             current.viewer_count - previous.viewer_count
         )
 
-        # Ignore zero or negative growth
         if viewer_change <= 0:
             continue
 
         growth_percent = (
             viewer_change / previous.viewer_count * 100
-            if previous.viewer_count > 0
-            else 0
         )
 
         hourly_growth = (
             viewer_change * 60 / interval_minutes
         )
 
-        # Check whether growth continued in the previous interval
+        # Find snapshot approximately 1 hour before previous
         older_result = find_previous_snapshot(
             records,
             previous.captured_at,
+            target_minutes=60,
+            tolerance=20,
         )
 
-        consistent_growth = False
         older_viewers = None
+        previous_hourly_growth = None
+        consistent_growth = False
 
         if older_result:
-            older, _ = older_result
+            older, older_interval = older_result
+
             older_viewers = older.viewer_count
 
-            consistent_growth = (
-                previous.viewer_count > older.viewer_count
-            )
+            if older.viewer_count > 0:
+                previous_change = (
+                    previous.viewer_count - older.viewer_count
+                )
 
-        trend_score = calculate_trend_score(
+                previous_hourly_growth = (
+                    previous_change * 60 / older_interval
+                )
+
+                consistent_growth = (
+                    previous_change > 0
+                )
+
+        trend_score, score_breakdown = calculate_trend_score(
             current_viewers=current.viewer_count,
             viewer_change=viewer_change,
             growth_percent=growth_percent,
+            hourly_growth=hourly_growth,
+            previous_hourly_growth=previous_hourly_growth,
             consistent_growth=consistent_growth,
+        )
+
+        acceleration = (
+            hourly_growth - previous_hourly_growth
+            if previous_hourly_growth is not None
+            else None
         )
 
         results.append({
@@ -172,14 +260,32 @@ def get_trending_streamers(
             "broadcaster": broadcaster,
             "title": current.title,
             "category": current.category,
+
             "previous_viewers": previous.viewer_count,
             "current_viewers": current.viewer_count,
             "viewer_change": viewer_change,
+
             "growth_percent": round(growth_percent, 2),
             "estimated_hourly_growth": round(hourly_growth),
+
+            "previous_hourly_growth": (
+                round(previous_hourly_growth)
+                if previous_hourly_growth is not None
+                else None
+            ),
+
+            "acceleration": (
+                round(acceleration)
+                if acceleration is not None
+                else None
+            ),
+
             "interval_minutes": round(interval_minutes),
+
             "consistent_growth": consistent_growth,
             "older_viewers": older_viewers,
+
+            "score_breakdown": score_breakdown,
             "trend_score": trend_score,
         })
 

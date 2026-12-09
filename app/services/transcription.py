@@ -26,15 +26,26 @@ def empty_transcription():
         "language": "en",
         "text": "",
         "words": [],
+        "segments": [],
         "word_count": 0,
+        "segment_count": 0,
     }
+
+
+def safe_float(value, default=0.0):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def transcribe_video(video_path, model_size="small.en"):
     video_path = Path(video_path)
 
-    if not video_path.exists():
-        raise FileNotFoundError(f"Video not found: {video_path}")
+    if not video_path.is_file():
+        raise FileNotFoundError(
+            f"Video not found: {video_path}"
+        )
 
     options = {
         "language": "en",
@@ -49,25 +60,53 @@ def transcribe_video(video_path, model_size="small.en"):
     # First attempt: Faster Whisper
     try:
         print("[TRANSCRIPTION] Trying Faster Whisper...")
-        model = get_whisper_model(model_size, "faster")
-        result = model.transcribe(str(video_path), **options)
+
+        model = get_whisper_model(
+            model_size,
+            "faster"
+        )
+
+        result = model.transcribe(
+            str(video_path),
+            **options
+        )
 
     except IndexError as error:
-        if "boolean index did not match indexed array" not in str(error):
+        if (
+            "boolean index did not match indexed array"
+            not in str(error)
+        ):
             raise
 
-        print("[TRANSCRIPTION] Alignment error. Trying native Whisper...")
+        print(
+            "[TRANSCRIPTION] Alignment error. "
+            "Trying native Whisper..."
+        )
 
         # Second attempt: Native Stable Whisper
         try:
-            model = get_whisper_model(model_size, "native")
-            result = model.transcribe(str(video_path), **options)
+            model = get_whisper_model(
+                model_size,
+                "native"
+            )
+
+            result = model.transcribe(
+                str(video_path),
+                **options
+            )
 
         except IndexError as native_error:
-            if "boolean index did not match indexed array" not in str(native_error):
+            if (
+                "boolean index did not match indexed array"
+                not in str(native_error)
+            ):
                 raise
 
-            print("[TRANSCRIPTION] No reliable word alignment. Continuing without subtitles.")
+            print(
+                "[TRANSCRIPTION] No reliable word alignment. "
+                "Continuing without subtitles."
+            )
+
             return empty_transcription()
 
     if result is None:
@@ -76,35 +115,84 @@ def transcribe_video(video_path, model_size="small.en"):
     data = result.to_dict()
 
     words = []
+    segments = []
     full_text = []
 
-    for segment in data.get("segments", []):
-        segment_text = str(segment.get("text", "")).strip()
+    for index, segment in enumerate(
+        data.get("segments", [])
+    ):
+        segment_text = str(
+            segment.get("text", "")
+        ).strip()
 
-        if segment_text:
-            full_text.append(segment_text)
+        segment_start = safe_float(
+            segment.get("start")
+        )
+
+        segment_end = safe_float(
+            segment.get("end")
+        )
+
+        segment_words = []
 
         for word in segment.get("words") or []:
-            word_text = str(word.get("word", "")).strip()
+            word_text = str(
+                word.get("word", "")
+            ).strip()
 
             if not word_text:
                 continue
 
-            start = float(word.get("start", 0))
-            end = float(word.get("end", 0))
+            start = safe_float(
+                word.get("start")
+            )
+
+            end = safe_float(
+                word.get("end")
+            )
 
             if end <= start:
                 continue
 
-            words.append({
+            normalized_word = {
                 "text": word_text,
                 "start": round(start, 3),
                 "end": round(end, 3),
+            }
+
+            words.append(normalized_word)
+            segment_words.append(normalized_word)
+
+        if segment_text:
+            full_text.append(segment_text)
+
+        if segment_end > segment_start:
+            segments.append({
+                "id": index,
+                "text": segment_text,
+                "start": round(segment_start, 3),
+                "end": round(segment_end, 3),
+                "words": segment_words,
             })
 
-    return {
+    transcription_text = " ".join(
+        full_text
+    ).strip()
+
+    output = {
         "language": data.get("language", "en"),
-        "text": " ".join(full_text).strip(),
+        "text": transcription_text,
         "words": words,
+        "segments": segments,
         "word_count": len(words),
+        "segment_count": len(segments),
     }
+
+    print("\n========== TRANSCRIPTION SUMMARY ==========")
+    print("Language:", output["language"])
+    print("Words:", output["word_count"])
+    print("Segments:", output["segment_count"])
+    print("Text length:", len(output["text"]))
+    print("===========================================\n")
+
+    return output

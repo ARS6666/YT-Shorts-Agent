@@ -29,7 +29,7 @@ from app.api.youtube_clipper import router as youtube_clipper_router
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.streamers import router as streamers_router
 from app.services.scoring import calculate_viral_score
-
+from app.api.longform import router as longform_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -64,6 +64,7 @@ app.include_router(streamers_router)
 app.include_router(editor_router)
 app.include_router(youtube_clipper_router)
 app.include_router(terminal_router)
+app.include_router(longform_router)
 # -------------------------
 # Request schemas
 # -------------------------

@@ -23,9 +23,11 @@ import {
   SlidersHorizontal,
   Zap,
   FilePlay,
+  Sparkles,
+  Film,
 } from "lucide-react";
 import "./App.css";
-
+import LongFormStudio from "./pages/LongFormStudio";
 const API = "http://127.0.0.1:8000";
 
 async function request(url, options = {}) {
@@ -310,6 +312,8 @@ function ClipCard({ clip, onPreview, onStatusChange }) {
 
 /* ---------------- CLIP LIBRARY ---------------- */
 
+/* ---------------- CLIP LIBRARY ---------------- */
+
 function ClipLibrary({
   clips,
   loading,
@@ -324,14 +328,55 @@ function ClipLibrary({
   const [selectedClip, setSelectedClip] = useState(null);
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState("score");
+  const [selectedStreamer, setSelectedStreamer] = useState("all");
 
-  const twitchClips = useMemo(() => {
-    let result = clips.filter(
+  // Only Twitch clips belong to this library.
+  const allTwitchClips = useMemo(() => {
+    return clips.filter(
       (clip) => (clip.platform || "").toLowerCase() === "twitch",
     );
+  }, [clips]);
+
+  // Build streamer options automatically from collected clips.
+  const streamerOptions = useMemo(() => {
+    const streamerMap = new Map();
+
+    allTwitchClips.forEach((clip) => {
+      const name = (clip.creator || clip.streamer_name || "").trim();
+
+      if (!name) return;
+
+      const key = name.toLowerCase();
+
+      if (!streamerMap.has(key)) {
+        streamerMap.set(key, {
+          name,
+          count: 0,
+        });
+      }
+
+      streamerMap.get(key).count += 1;
+    });
+
+    return Array.from(streamerMap.values()).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+  }, [allTwitchClips]);
+
+  // Apply streamer, search and sorting filters.
+  const twitchClips = useMemo(() => {
+    let result = [...allTwitchClips];
+
+    if (selectedStreamer !== "all") {
+      result = result.filter((clip) => {
+        const name = (clip.creator || clip.streamer_name || "").trim();
+
+        return name.toLowerCase() === selectedStreamer;
+      });
+    }
 
     if (search.trim()) {
-      const query = search.toLowerCase();
+      const query = search.toLowerCase().trim();
 
       result = result.filter((clip) =>
         `${clip.title || ""} ${clip.creator || ""} ${clip.streamer_name || ""}`
@@ -345,11 +390,18 @@ function ClipLibrary({
         return Number(b.views || 0) - Number(a.views || 0);
       }
 
+      if (sort === "newest") {
+        return (
+          new Date(b.created_at || 0).getTime() -
+          new Date(a.created_at || 0).getTime()
+        );
+      }
+
       return Number(b.viral_score || 0) - Number(a.viral_score || 0);
     });
 
     return result;
-  }, [clips, search, sort]);
+  }, [allTwitchClips, selectedStreamer, search, sort]);
 
   const twitchStats = analytics?.twitch || {};
 
@@ -359,6 +411,14 @@ function ClipLibrary({
   const approvedClips = Number(twitchStats.approved || 0);
   const rejectedClips = Number(twitchStats.rejected || 0);
 
+  const hasActiveFilters = selectedStreamer !== "all" || search.trim() !== "";
+
+  function clearFilters() {
+    setSelectedStreamer("all");
+    setSearch("");
+    setSort("score");
+  }
+
   return (
     <section className="page-content">
       <div className="page-heading">
@@ -366,11 +426,14 @@ function ClipLibrary({
           <span className="eyebrow">
             <i className="live-dot" /> TWITCH DISCOVERY
           </span>
+
           <h1>
             Clip library<span>.</span>
           </h1>
+
           <p>Discover, preview and manage clips collected from Twitch.</p>
         </div>
+
         <div className="heading-actions">
           <button
             className="secondary-button"
@@ -401,6 +464,7 @@ function ClipLibrary({
         </div>
       </div>
 
+      {/* STATISTICS */}
       <div className="clip-stats-grid">
         <div className="clip-stat">
           <span>Total Twitch clips</span>
@@ -430,12 +494,14 @@ function ClipLibrary({
       </div>
 
       <div className="library-count-note">
-        Showing {formatNumber(twitchClips.length)} clips loaded in this view
-        {totalClips > twitchClips.length
-          ? ` · ${formatNumber(totalClips - twitchClips.length)} more in database`
+        Showing {formatNumber(twitchClips.length)} of{" "}
+        {formatNumber(allTwitchClips.length)} loaded clips
+        {totalClips > allTwitchClips.length
+          ? ` · ${formatNumber(totalClips - allTwitchClips.length)} more in database`
           : ""}
       </div>
 
+      {/* COLLECTION SUMMARY */}
       {collectionSummary && (
         <div className="collection-notice">
           <CheckCircle2 size={20} />
@@ -472,9 +538,11 @@ function ClipLibrary({
         </div>
       )}
 
+      {/* FILTER TOOLBAR */}
       <div className="library-toolbar">
         <div className="search-field">
           <Search size={17} />
+
           <input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
@@ -482,12 +550,46 @@ function ClipLibrary({
           />
         </div>
 
-        <select value={sort} onChange={(event) => setSort(event.target.value)}>
+        <select
+          value={selectedStreamer}
+          onChange={(event) => setSelectedStreamer(event.target.value)}
+          aria-label="Filter by streamer"
+        >
+          <option value="all">All streamers ({allTwitchClips.length})</option>
+
+          {streamerOptions.map((streamer) => (
+            <option
+              key={streamer.name.toLowerCase()}
+              value={streamer.name.toLowerCase()}
+            >
+              {streamer.name} ({streamer.count})
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={sort}
+          onChange={(event) => setSort(event.target.value)}
+          aria-label="Sort clips"
+        >
           <option value="score">Highest viral score</option>
           <option value="views">Most viewed</option>
+          <option value="newest">Newest first</option>
         </select>
+
+        {hasActiveFilters && (
+          <button
+            className="secondary-button"
+            type="button"
+            onClick={clearFilters}
+          >
+            <X size={15} />
+            Clear filters
+          </button>
+        )}
       </div>
 
+      {/* CLIPS */}
       {loading ? (
         <div className="empty-library">
           <RefreshCw className="spin" size={26} />
@@ -496,17 +598,34 @@ function ClipLibrary({
       ) : twitchClips.length === 0 ? (
         <div className="empty-library">
           <Clapperboard size={34} />
-          <strong>No Twitch clips found</strong>
+
+          <strong>
+            {hasActiveFilters
+              ? "No clips match your filters"
+              : "No Twitch clips found"}
+          </strong>
+
           <p>
-            First add some Twitch streamers, then click Collect Twitch clips.
+            {hasActiveFilters
+              ? "Try another streamer or clear your filters."
+              : "First add some Twitch streamers, then click Collect Twitch clips."}
           </p>
-          <button
-            className="primary-button"
-            onClick={onCollect}
-            disabled={collecting}
-          >
-            <Radio size={16} /> Collect clips
-          </button>
+
+          {hasActiveFilters ? (
+            <button className="secondary-button" onClick={clearFilters}>
+              <X size={15} />
+              Clear filters
+            </button>
+          ) : (
+            <button
+              className="primary-button"
+              onClick={onCollect}
+              disabled={collecting}
+            >
+              <Radio size={16} />
+              Collect clips
+            </button>
+          )}
         </div>
       ) : (
         <div className="clip-grid">
@@ -1038,6 +1157,7 @@ function EditorPage({ clips, youtubeClips = [], setError }) {
   const [captionOutline, setCaptionOutline] = useState("white_black");
   const [captionShadow, setCaptionShadow] = useState("strong");
   const [captionGlowIntensity, setCaptionGlowIntensity] = useState(0.8);
+  const [censorEnabled, setCensorEnabled] = useState(true);
 
   // Background Music
   const [bgMusicEnabled, setBgMusicEnabled] = useState(true);
@@ -1056,6 +1176,37 @@ function EditorPage({ clips, youtubeClips = [], setError }) {
 
   const [rendering, setRendering] = useState(false);
   const [result, setResult] = useState(null);
+
+  // AI Creative Studio
+  const [analyzing, setAnalyzing] = useState(false);
+  const [aiAnalysis, setAiAnalysis] = useState(null);
+  const [aiScript, setAiScript] = useState("");
+
+  // AI Intro - Disabled by default for clean cold opens
+  const [introEnabled, setIntroEnabled] = useState(false);
+  const [introVoice, setIntroVoice] = useState("en-US-AndrewNeural");
+  const [introVoiceVolume, setIntroVoiceVolume] = useState(1);
+
+  // Custom Hook Editor V3
+  const [hookEnabled, setHookEnabled] = useState(false);
+  const [hookText, setHookText] = useState("");
+
+  // Cold open source timestamp
+  const [hookStart, setHookStart] = useState(0);
+
+  // Short cold-open duration
+  const [hookDuration, setHookDuration] = useState(6);
+
+  const [hookStyle, setHookStyle] = useState("minimal");
+  const [hookAnimation, setHookAnimation] = useState("fade");
+  const [hookPosition, setHookPosition] = useState("upper");
+
+  const [hookFontSize, setHookFontSize] = useState(76);
+  const [hookColor, setHookColor] = useState("white");
+
+  const [hookOutline, setHookOutline] = useState(true);
+  const [hookShadow, setHookShadow] = useState(true);
+  const [hookBackground, setHookBackground] = useState(false);
 
   const sizePresets = {
     small: 82,
@@ -1112,6 +1263,47 @@ function EditorPage({ clips, youtubeClips = [], setError }) {
   const selectedClip = availableClips.find(
     (clip) => clip.selection_id === selectedClipId,
   );
+
+  async function analyzeSelectedClip() {
+    if (!selectedClip) {
+      setError("Please select a clip first.");
+      return;
+    }
+
+    setAnalyzing(true);
+    setAiAnalysis(null);
+    setAiScript("");
+    setError("");
+
+    try {
+      const isYoutube = selectedClip.source_type === "youtube";
+
+      const data = await request(`${API}/editor/analyze`, {
+        method: "POST",
+        body: JSON.stringify({
+          clip_id: isYoutube ? null : Number(selectedClip.id),
+          youtube_clip_id: isYoutube
+            ? selectedClip.youtube_clip_id ||
+              `${selectedClip.video_id}/${selectedClip.filename}`
+            : null,
+        }),
+      });
+
+      const analysis = data.analysis || data;
+
+      setAiAnalysis({
+        ...analysis,
+        model: data.model || analysis.model,
+        frames_analyzed: data.frames_analyzed ?? analysis.frames_analyzed,
+      });
+
+      setAiScript(analysis.narration_script || "");
+    } catch (error) {
+      setError(error.message || "AI analysis failed.");
+    } finally {
+      setAnalyzing(false);
+    }
+  }
 
   function parseSfxTime(value) {
     const match = value.match(/^(\d{2}):([0-5]\d)\.(\d{3})$/);
@@ -1215,6 +1407,19 @@ function EditorPage({ clips, youtubeClips = [], setError }) {
       }),
     );
   }
+  const getBackendHookAnimation = (animation) => {
+    const animationMap = {
+      pop_bounce: "pop_bounce",
+      zoom_in: "zoom",
+      slide_up: "slide",
+      fade: "fade",
+      typewriter: "fade",
+      shake: "pop",
+      none: "fade",
+    };
+
+    return animationMap[animation] || "fade";
+  };
   async function renderVideo() {
     if (!selectedClip) {
       setError("Please select a clip first.");
@@ -1263,6 +1468,45 @@ function EditorPage({ clips, youtubeClips = [], setError }) {
               ? selectedClip.youtube_clip_id ||
                 `${selectedClip.video_id}/${selectedClip.filename}`
               : null,
+          // AI Intro
+          intro_enabled: introEnabled && Boolean(aiAnalysis?.hook?.trim()),
+          intro_hook: aiAnalysis?.hook?.trim() || "",
+          intro_voice: introVoice,
+          intro_voice_volume: Number(introVoiceVolume),
+          hook_enabled: hookEnabled,
+          hook_text: hookText.trim(),
+
+          hook_source_start: Number(hookStart),
+          hook_max_duration: Number(hookDuration),
+          hook_min_duration: 0.65,
+          hook_tail_pad: 0,
+
+          hook_style: hookStyle,
+          hook_entrance:
+            {
+              pop_bounce: "pop_bounce",
+              zoom_in: "zoom",
+              slide_up: "slide",
+              typewriter: "fade",
+              shake: "pop_bounce",
+              none: "fade",
+              fade: "fade",
+            }[hookAnimation] || "fade",
+
+          hook_exit: "fade",
+          hook_position: hookPosition,
+          hook_font_size: Number(hookFontSize),
+          hook_color: hookColor,
+
+          hook_background: hookBackground,
+          hook_glass_card: false,
+
+          hook_voice_enabled: true,
+          hook_beat_punch: false,
+          hook_vignette: false,
+          hook_punch_zoom: 0.025,
+          hook_freeze_frame: false,
+          hook_flash_on_start: false,
 
           crop_mode: cropMode,
           zoom: Number(zoom),
@@ -1276,6 +1520,9 @@ function EditorPage({ clips, youtubeClips = [], setError }) {
           gameplay_y: Number(gameplayY),
 
           subtitles_enabled: subtitlesEnabled,
+          subtitles_enabled: subtitlesEnabled,
+          censor_enabled: censorEnabled,
+          caption_display_mode: captionDisplayMode,
           caption_display_mode: captionDisplayMode,
           caption_animation: captionAnimation,
           animation_intensity: Number(animationIntensity),
@@ -1410,6 +1657,515 @@ function EditorPage({ clips, youtubeClips = [], setError }) {
               </div>
             </div>
           )}
+
+          {/* AI CREATIVE STUDIO */}
+          <div className="ai-creative-studio">
+            <div className="ai-creative-heading">
+              <div>
+                <span className="eyebrow">AI POWERED ANALYSIS</span>
+                <h3>Creative Studio</h3>
+                <p>
+                  Turn ordinary streamer clips into engaging reaction
+                  breakdowns.
+                </p>
+              </div>
+              <div className="ai-creative-icon">
+                <Activity size={22} />
+              </div>
+            </div>
+
+            <div className="ai-model-status">
+              <span className="ai-status-dot" />
+              <span>Qwen 2.5 VL · Local AI</span>
+              <span className="ai-status-label">READY</span>
+            </div>
+
+            <div className="ai-analysis-features">
+              <div>
+                <strong>01</strong>
+                <span>Visual Analysis</span>
+              </div>
+              <div>
+                <strong>02</strong>
+                <span>Speech Context</span>
+              </div>
+              <div>
+                <strong>03</strong>
+                <span>Reaction Breakdown</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="primary-button ai-analyze-button"
+              onClick={analyzeSelectedClip}
+              disabled={!selectedClip || analyzing}
+            >
+              {analyzing ? (
+                <>
+                  <RefreshCw size={18} className="spin" />
+                  Analyzing Clip...
+                </>
+              ) : (
+                <>
+                  <Activity size={18} />
+                  Analyze Selected Clip
+                </>
+              )}
+            </button>
+
+            {analyzing && (
+              <div className="ai-analysis-loading">
+                <div className="ai-loading-bar">
+                  <span />
+                </div>
+                <p>
+                  AI is watching the clip and analyzing its context and
+                  reactions. This may take a few minutes.
+                </p>
+              </div>
+            )}
+
+            {aiAnalysis && (
+              <div className="ai-analysis-results">
+                <div className="ai-result-heading">
+                  <CheckCircle2 size={19} />
+                  <strong>Analysis Completed</strong>
+                </div>
+
+                <div className="ai-result-field">
+                  <label>Main Event</label>
+                  <p>{aiAnalysis.main_event}</p>
+                </div>
+
+                <div className="ai-result-field">
+                  <label>Reaction Analysis</label>
+                  <p>{aiAnalysis.reaction_analysis}</p>
+                </div>
+
+                <div className="ai-result-field">
+                  <label>Suggested Hook</label>
+                  <p>{aiAnalysis.hook}</p>
+                </div>
+
+                <div className="ai-result-field">
+                  <label>Context</label>
+                  <p>{aiAnalysis.context}</p>
+                </div>
+
+                <div className="ai-result-field">
+                  <label>Suggested Title</label>
+                  <p>{aiAnalysis.suggested_title}</p>
+                </div>
+
+                <div className="ai-result-field">
+                  <label>Editable Narration Script</label>
+                  <textarea
+                    className="editor-select ai-script-editor"
+                    value={aiScript}
+                    onChange={(event) => setAiScript(event.target.value)}
+                    rows={8}
+                  />
+                </div>
+
+                <div className="ai-result-meta">
+                  <span>Model: {aiAnalysis.model || "Qwen 2.5 VL"}</span>
+                  <span>Frames: {aiAnalysis.frames_analyzed ?? 0}</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* AI INTRO SETTINGS */}
+          <div className="ai-intro-settings">
+            <div className="ai-creative-heading">
+              <div>
+                <span className="eyebrow">AI VOICE INTRO</span>
+                <h3>Opening Hook</h3>
+                <p>
+                  Start your Short with an AI narrator and a blurred opening
+                  frame.
+                </p>
+              </div>
+
+              <div className="ai-creative-icon">
+                <Activity size={22} />
+              </div>
+            </div>
+
+            <label className="caption-toggle-row">
+              <span>
+                <strong>Enable AI Intro</strong>
+                <small>
+                  Add an AI voice introduction before the original clip.
+                </small>
+              </span>
+
+              <input
+                type="checkbox"
+                checked={introEnabled}
+                onChange={(event) => setIntroEnabled(event.target.checked)}
+              />
+            </label>
+
+            {introEnabled && (
+              <>
+                <div className="editor-info">
+                  <Activity size={17} />
+                  <span>
+                    The intro uses your AI-generated hook. Its duration will
+                    automatically match the generated voice audio.
+                  </span>
+                </div>
+
+                <label className="editor-label">AI Hook Text</label>
+
+                <div className="ai-intro-hook-preview">
+                  {aiAnalysis?.hook?.trim() ||
+                    "Analyze a clip to generate an opening hook."}
+                </div>
+
+                <label className="editor-label">Narrator Voice</label>
+
+                <select
+                  className="editor-select"
+                  value={introVoice}
+                  onChange={(event) => setIntroVoice(event.target.value)}
+                >
+                  <option value="en-US-AndrewNeural">
+                    Andrew — Male / Natural
+                  </option>
+                  <option value="en-US-GuyNeural">
+                    Guy — Male / Energetic
+                  </option>
+                  <option value="en-US-AriaNeural">
+                    Aria — Female / Natural
+                  </option>
+                  <option value="en-US-JennyNeural">
+                    Jenny — Female / Expressive
+                  </option>
+                </select>
+
+                <div className="editor-range-header">
+                  <label>Intro Voice Volume</label>
+                  <strong>{Math.round(introVoiceVolume * 100)}%</strong>
+                </div>
+
+                <input
+                  className="editor-range"
+                  type="range"
+                  min="0"
+                  max="2"
+                  step="0.05"
+                  value={introVoiceVolume}
+                  onChange={(event) =>
+                    setIntroVoiceVolume(Number(event.target.value))
+                  }
+                />
+
+                {!aiAnalysis?.hook?.trim() && (
+                  <small className="caption-help-text">
+                    Run AI analysis first to enable the intro.
+                  </small>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* CUSTOM HOOK EDITOR */}
+          <div className="ai-intro-settings custom-hook-editor">
+            <div className="ai-creative-heading">
+              <div>
+                <span className="eyebrow">CUSTOM TEXT OVERLAY</span>
+                <h3>Hook Editor</h3>
+                <p>
+                  Create a powerful opening text to grab attention in the first
+                  seconds of your Short.
+                </p>
+              </div>
+
+              <div className="ai-creative-icon">
+                <Zap size={22} />
+              </div>
+            </div>
+
+            <label className="caption-toggle-row">
+              <span>
+                <strong>Enable Custom Hook</strong>
+                <small>Display your own opening text on the video</small>
+              </span>
+
+              <input
+                type="checkbox"
+                checked={hookEnabled}
+                onChange={(event) => setHookEnabled(event.target.checked)}
+              />
+            </label>
+
+            {hookEnabled && (
+              <>
+                <label className="editor-label">Your Hook Text</label>
+
+                <textarea
+                  className="editor-select ai-script-editor"
+                  value={hookText}
+                  onChange={(event) =>
+                    setHookText(event.target.value.slice(0, 180))
+                  }
+                  placeholder="HE REALLY DID THAT?!"
+                  rows={3}
+                  maxLength={180}
+                />
+
+                <small className="caption-help-text">
+                  {hookText.length}/180 characters
+                </small>
+
+                <div className="editor-divider" />
+
+                <div className="editor-range-header">
+                  <label>Start Time</label>
+                  <strong>{hookStart.toFixed(1)}s</strong>
+                </div>
+
+                <input
+                  className="editor-range"
+                  type="range"
+                  min="0"
+                  max="30"
+                  step="0.1"
+                  value={hookStart}
+                  onChange={(event) => setHookStart(Number(event.target.value))}
+                />
+
+                <div className="editor-range-header">
+                  <label>Display Duration</label>
+                  <strong>{hookDuration.toFixed(1)}s</strong>
+                </div>
+
+                <input
+                  className="editor-range"
+                  type="range"
+                  min="0.65"
+                  max="3"
+                  step="0.1"
+                  value={hookDuration}
+                  onChange={(event) =>
+                    setHookDuration(Number(event.target.value))
+                  }
+                />
+
+                <div className="editor-divider" />
+
+                <label className="editor-label">Visual Style</label>
+
+                <div className="caption-preset-grid">
+                  {[
+                    ["mrbeast", "MrBeast"],
+                    ["gaming", "Gaming"],
+                    ["minimal", "Minimal"],
+                    ["clean", "Clean"],
+                  ].map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={hookStyle === value ? "active" : ""}
+                      onClick={() => setHookStyle(value)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="editor-label">Text Animation</label>
+
+                <select
+                  className="editor-select"
+                  value={hookAnimation}
+                  onChange={(event) => setHookAnimation(event.target.value)}
+                >
+                  <option value="pop_bounce">Pop + Bounce</option>
+                  <option value="zoom_in">Zoom In</option>
+                  <option value="slide_up">Slide Up</option>
+                  <option value="fade">Fade In</option>
+                  <option value="typewriter">Typewriter</option>
+                  <option value="shake">Shake</option>
+                  <option value="none">No Animation</option>
+                </select>
+
+                <label className="editor-label">Text Position</label>
+
+                <div className="caption-position-grid">
+                  {[
+                    ["upper", "Upper"],
+                    ["center", "Center"],
+                    ["lower", "Lower"],
+                  ].map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={hookPosition === value ? "selected" : ""}
+                      onClick={() => setHookPosition(value)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="editor-range-header">
+                  <label>Font Size</label>
+                  <strong>{hookFontSize}px</strong>
+                </div>
+
+                <input
+                  className="editor-range"
+                  type="range"
+                  min="35"
+                  max="130"
+                  step="1"
+                  value={hookFontSize}
+                  onChange={(event) =>
+                    setHookFontSize(Number(event.target.value))
+                  }
+                />
+
+                <label className="editor-label">Text Color</label>
+
+                <div className="caption-color-grid">
+                  {[
+                    ["white", "White", "#FFFFFF"],
+                    ["yellow", "Yellow", "#FFD700"],
+                    ["green", "Green", "#00FF66"],
+                    ["cyan", "Cyan", "#00FFFF"],
+                    ["pink", "Pink", "#FF66CC"],
+                  ].map(([value, label, color]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={hookColor === value ? "active" : ""}
+                      onClick={() => setHookColor(value)}
+                    >
+                      <span
+                        className="caption-color-dot"
+                        style={{ background: color }}
+                      />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="editor-divider" />
+
+                <label className="caption-toggle-row">
+                  <span>
+                    <strong>Text Outline</strong>
+                    <small>High contrast around the text</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={hookOutline}
+                    onChange={(event) => setHookOutline(event.target.checked)}
+                  />
+                </label>
+
+                <label className="caption-toggle-row">
+                  <span>
+                    <strong>Text Shadow</strong>
+                    <small>Add depth and readability</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={hookShadow}
+                    onChange={(event) => setHookShadow(event.target.checked)}
+                  />
+                </label>
+
+                <label className="caption-toggle-row">
+                  <span>
+                    <strong>Background Highlight</strong>
+                    <small>Add a background behind the hook</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={hookBackground}
+                    onChange={(event) =>
+                      setHookBackground(event.target.checked)
+                    }
+                  />
+                </label>
+
+                {/* LIVE TEXT PREVIEW */}
+                <div className="caption-preview-container">
+                  <div className="caption-preview-header">
+                    <strong>Hook Preview</strong>
+                    <span>9:16 VERTICAL</span>
+                  </div>
+
+                  <div
+                    style={{
+                      position: "relative",
+                      width: "100%",
+                      maxWidth: "230px",
+                      aspectRatio: "9 / 16",
+                      margin: "15px auto",
+                      borderRadius: "14px",
+                      overflow: "hidden",
+                      background:
+                        "linear-gradient(145deg, #303744, #10141d 55%, #252d3b)",
+                      display: "flex",
+                      alignItems:
+                        hookPosition === "upper"
+                          ? "flex-start"
+                          : hookPosition === "lower"
+                            ? "flex-end"
+                            : "center",
+                      justifyContent: "center",
+                      padding: "20px 12px",
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: "100%",
+                        textAlign: "center",
+                        fontSize: `${Math.min(hookFontSize * 0.25, 30)}px`,
+                        fontWeight: 900,
+                        color: {
+                          white: "#FFFFFF",
+                          yellow: "#FFD700",
+                          green: "#00FF66",
+                          cyan: "#00FFFF",
+                          pink: "#FF66CC",
+                        }[hookColor],
+                        WebkitTextStroke: hookOutline
+                          ? "1.5px #111111"
+                          : "0px transparent",
+                        textShadow: hookShadow
+                          ? "0 4px 12px rgba(0,0,0,0.9)"
+                          : "none",
+                        background: hookBackground
+                          ? "rgba(0,0,0,0.72)"
+                          : "transparent",
+                        borderRadius: "8px",
+                        padding: hookBackground ? "8px" : "0",
+                        overflowWrap: "anywhere",
+                        textTransform: "uppercase",
+                        lineHeight: 1.15,
+                      }}
+                    >
+                      {hookText.trim() || "YOUR HOOK HERE"}
+                    </div>
+                  </div>
+
+                  <div className="caption-preview-meta">
+                    <span>{hookStyle}</span>
+                    <span>{hookAnimation.replace("_", " + ")}</span>
+                    <span>{hookDuration.toFixed(1)}s</span>
+                    <span>{hookPosition}</span>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
 
           <div className="editor-divider" />
 
@@ -1763,7 +2519,21 @@ function EditorPage({ clips, youtubeClips = [], setError }) {
                 onChange={(event) => setSubtitlesEnabled(event.target.checked)}
               />
             </label>
+            <label className="caption-toggle-row">
+              <span>
+                <strong>Automatic Profanity Censor</strong>
+                <small>
+                  Mute detected profanity and replace it with a short beep
+                  sound. Captions will also be censored.
+                </small>
+              </span>
 
+              <input
+                type="checkbox"
+                checked={censorEnabled}
+                onChange={(event) => setCensorEnabled(event.target.checked)}
+              />
+            </label>
             {subtitlesEnabled && (
               <>
                 <div className="caption-control-group">
@@ -2246,7 +3016,9 @@ function EditorPage({ clips, youtubeClips = [], setError }) {
 
                   <div className="sfx-default-controls">
                     <div>
-                      <label className="editor-label">Default start time</label>
+                      <label className="editor-label">
+                        Cold Open Source Time
+                      </label>
                       <input
                         className="editor-select sfx-time-input"
                         type="text"
@@ -2452,7 +3224,14 @@ function EditorPage({ clips, youtubeClips = [], setError }) {
                 <span>Streamer audio</span>
                 <strong className="mixer-active">Independent</strong>
               </div>
-
+              <div className="audio-mixer-row">
+                <span>Profanity censor</span>
+                <strong
+                  className={censorEnabled ? "mixer-active" : "mixer-muted"}
+                >
+                  {censorEnabled ? "Enabled · BEEP" : "Disabled"}
+                </strong>
+              </div>
               <div className="audio-mixer-row">
                 <span>Background music</span>
                 <strong
@@ -3096,6 +3875,42 @@ export default function App() {
     }
   }
 
+  async function analyzeSelectedClip() {
+    if (!selectedClip) {
+      setError("Please select a clip first.");
+      return;
+    }
+
+    setAnalyzing(true);
+    setAiAnalysis(null);
+    setAiScript("");
+    setError("");
+
+    try {
+      const isYoutube = selectedClip.source_type === "youtube";
+
+      const data = await request(`${API}/editor/analyze`, {
+        method: "POST",
+        body: JSON.stringify({
+          clip_id: isYoutube ? null : Number(selectedClip.id),
+          youtube_clip_id: isYoutube
+            ? selectedClip.youtube_clip_id ||
+              `${selectedClip.video_id}/${selectedClip.filename}`
+            : null,
+        }),
+      });
+
+      const analysis = data.analysis || data;
+
+      setAiAnalysis(analysis);
+      setAiScript(analysis.narration_script || "");
+    } catch (error) {
+      setError(error.message || "AI analysis failed.");
+    } finally {
+      setAnalyzing(false);
+    }
+  }
+
   useEffect(() => {
     loadData();
   }, []);
@@ -3109,6 +3924,7 @@ export default function App() {
     { label: "Discover", icon: Compass },
     { label: "Clip library", icon: Clapperboard },
     { label: "Editor", icon: Scissors },
+    { label: "Long-Form Studio", icon: Film },
     { label: "YouTube Clipper", icon: FilePlay },
     { label: "Streamers", icon: Users },
     { label: "Backend Terminal", icon: Activity },
@@ -3208,6 +4024,8 @@ export default function App() {
             youtubeClips={youtubeClips}
             setError={setError}
           />
+        ) : activePage === "Long-Form Studio" ? (
+          <LongFormStudio API={API} />
         ) : activePage === "Discover" || activePage === "Clip library" ? (
           <ClipLibrary
             clips={clips}

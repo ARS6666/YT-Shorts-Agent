@@ -164,6 +164,7 @@ def download_youtube_video(payload: YouTubeInfoRequest):
                 download=True,
             )
 
+
         expected_file = DOWNLOAD_DIR / f"{video_id}.mp4"
 
         if not expected_file.exists():
@@ -179,20 +180,62 @@ def download_youtube_video(payload: YouTubeInfoRequest):
                 )
 
             expected_file = candidates[0]
-            video_title = downloaded_info.get("title") or video_id
 
-            metadata_path = DOWNLOAD_DIR / f"{video_id}.info.json"
-            metadata_path.write_text(
-                json.dumps(
-                    {
-                        "id": video_id,
-                        "title": video_title,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
+        video_title = (
+            downloaded_info.get("title")
+            or info.get("title")
+            or video_id
+        )
+
+        channel_name = (
+            downloaded_info.get("channel")
+            or downloaded_info.get("uploader")
+            or info.get("channel")
+            or info.get("uploader")
+        )
+
+        channel_id = (
+            downloaded_info.get("channel_id")
+            or downloaded_info.get("uploader_id")
+            or info.get("channel_id")
+            or info.get("uploader_id")
+        )
+
+        metadata = {
+            "id": video_id,
+            "title": video_title,
+            "channel": channel_name,
+            "uploader": (
+                downloaded_info.get("uploader")
+                or info.get("uploader")
+            ),
+            "channel_id": channel_id,
+            "uploader_id": (
+                downloaded_info.get("uploader_id")
+                or info.get("uploader_id")
+            ),
+            "channel_url": (
+                downloaded_info.get("channel_url")
+                or info.get("channel_url")
+            ),
+            "webpage_url": (
+                downloaded_info.get("webpage_url")
+                or info.get("webpage_url")
+                or url
+            ),
+        }
+
+        metadata_path = DOWNLOAD_DIR / f"{video_id}.info.json"
+
+        metadata_path.write_text(
+            json.dumps(
+                metadata,
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
 
         return {
             "success": True,

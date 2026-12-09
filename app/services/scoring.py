@@ -25,29 +25,30 @@ def calculate_freshness(created_at):
     created_at = normalize_datetime(created_at)
 
     if created_at is None:
-        return 40.0, 48.0
+        return 35.0, 48.0
 
     age_hours = max(
         0,
         (datetime.now(timezone.utc) - created_at).total_seconds() / 3600
     )
 
-    freshness = clamp(100 - (age_hours / 48) * 100)
+    freshness = clamp(100 - (age_hours / 72) * 100)
 
     return freshness, age_hours
 
 
 # --------------------------------------------------
-# Views velocity
+# View velocity
 # --------------------------------------------------
 
 def calculate_velocity(views, age_hours):
     views = max(0, views or 0)
+    age_hours = max(age_hours, 0.25)
 
-    views_per_hour = views / max(age_hours, 1)
+    views_per_hour = views / age_hours
 
     return clamp(
-        (log10(views_per_hour + 1) / 3) * 100
+        (log10(views_per_hour + 1) / 4) * 100
     )
 
 
@@ -57,7 +58,7 @@ def calculate_velocity(views, age_hours):
 
 def calculate_growth(snapshots, fallback_velocity):
     if not snapshots or len(snapshots) < 2:
-        return fallback_velocity
+        return fallback_velocity * 0.65
 
     ordered = sorted(
         snapshots,
@@ -72,14 +73,14 @@ def calculate_growth(snapshots, fallback_velocity):
     latest_time = normalize_datetime(latest.captured_at)
 
     if not previous_time or not latest_time:
-        return fallback_velocity
+        return fallback_velocity * 0.65
 
     elapsed_hours = (
         latest_time - previous_time
     ).total_seconds() / 3600
 
     if elapsed_hours <= 0:
-        return fallback_velocity
+        return fallback_velocity * 0.65
 
     gained_views = max(
         0,
@@ -89,7 +90,7 @@ def calculate_growth(snapshots, fallback_velocity):
     views_per_hour = gained_views / elapsed_hours
 
     growth_score = (
-        log10(views_per_hour + 1) / 3
+        log10(views_per_hour + 1) / 4
     ) * 100
 
     return clamp(growth_score)
@@ -112,7 +113,7 @@ def calculate_streamer_performance(
         streamer_average_views + 1
     )
 
-    score = 50 + (20 * log10(ratio))
+    score = 50 + (15 * log10(ratio))
 
     return clamp(score)
 
@@ -124,22 +125,22 @@ def calculate_streamer_performance(
 def calculate_duration_score(duration):
     duration = duration or 0
 
-    if 20 <= duration <= 45:
+    if 15 <= duration <= 40:
         return 100.0
 
-    if 15 <= duration < 20:
-        return 80.0 + ((duration - 15) / 5) * 20
-
-    if 45 < duration <= 60:
-        return 100 - ((duration - 45) / 15) * 20
-
     if 10 <= duration < 15:
-        return 50 + ((duration - 10) / 5) * 30
+        return 65 + ((duration - 10) / 5) * 35
+
+    if 40 < duration <= 60:
+        return 100 - ((duration - 40) / 20) * 25
 
     if 60 < duration <= 90:
-        return 80 - ((duration - 60) / 30) * 60
+        return 75 - ((duration - 60) / 30) * 45
 
-    return 0.0
+    if 5 <= duration < 10:
+        return 30 + ((duration - 5) / 5) * 35
+
+    return 10.0
 
 
 # --------------------------------------------------
@@ -148,34 +149,31 @@ def calculate_duration_score(duration):
 
 def calculate_title_score(title):
     if not title:
-        return 20.0
+        return 35.0
 
     title = title.strip()
 
     if len(title) < 5:
-        return 15.0
+        return 20.0
 
-    score = 35.0
+    score = 40.0
 
-    if 15 <= len(title) <= 90:
-        score += 25
+    if 15 <= len(title) <= 80:
+        score += 20
 
     elif len(title) > 120:
-        score -= 10
+        score -= 15
 
     words = title.split()
 
-    if 3 <= len(words) <= 14:
+    if 4 <= len(words) <= 12:
         score += 20
-
-    if any(char.isdigit() for char in title):
-        score += 5
 
     if any(char in title for char in ("!", "?", "...")):
         score += 5
 
-    if len(set(words)) >= 3:
-        score += 10
+    if len(set(words)) >= 4:
+        score += 15
 
     return clamp(score)
 
@@ -219,12 +217,12 @@ def calculate_viral_score(
     )
 
     final_score = (
-        growth * 0.30
-        + fallback_velocity * 0.20
-        + streamer_performance * 0.20
+        growth * 0.35
+        + fallback_velocity * 0.15
+        + streamer_performance * 0.10
         + freshness * 0.15
-        + duration * 0.10
-        + title_quality * 0.05
+        + duration * 0.15
+        + title_quality * 0.10
     )
 
     return round(clamp(final_score), 2)
